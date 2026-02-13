@@ -40,6 +40,7 @@ Claude Nights Watch extends the auto-renewal concept to create a fully autonomou
 - 🛡️ **Safety Rules**: Configure safety constraints in `rules.md`
 - ⏰ **Smart Timing**: Uses ccusage for accurate timing or falls back to time-based checking
 - 📅 **Scheduled Start**: Can be configured to start at a specific time
+- ⚡ **Execution Modes**: Choose immediate execution (`continuous`) or wait for capacity expiration (`on-demand`)
 - 🔄 **Recovery Strategies**: Configurable retry behavior on failure (`smart-retry`, `immediate`, `next-window`)
 - 📊 **Comprehensive Logging**: Track all activities and executions with automatic log rotation
 - 🔒 **Security Hardened**: No `eval`, path traversal protection, owner-only file permissions
@@ -156,7 +157,7 @@ This automatically adds the marketplace and installs the plugin in a single step
 
 **Legacy Commands:**
 ```bash
-./claude-nights-watch-manager.sh start [--at TIME] [--recovery=STRATEGY]  # Start daemon
+./claude-nights-watch-manager.sh start [--mode=MODE] [--at TIME] [--recovery=STRATEGY]  # Start daemon
 ./claude-nights-watch-manager.sh stop              # Stop daemon
 ./claude-nights-watch-manager.sh status            # Check status (includes state machine info)
 ./claude-nights-watch-manager.sh logs [-f]         # View logs
@@ -185,12 +186,18 @@ The rules file defines safety constraints and best practices. It's prepended to 
 When using as a Claude Code plugin, use slash commands:
 
 ```bash
-# Start the daemon
+# Start the daemon (default: on-demand mode)
 /nights-watch start
+
+# Start with immediate execution (continuous mode)
+/nights-watch start --mode=continuous
 
 # Start with scheduled time
 /nights-watch start --at "09:00"
 /nights-watch start --at "2025-01-28 14:30"
+
+# Start in continuous mode at scheduled time
+/nights-watch start --mode=continuous --at "09:00"
 
 # Stop the daemon
 /nights-watch stop
@@ -311,6 +318,27 @@ Configure how the daemon handles failures with `--recovery=STRATEGY`:
 | `next-window` | Wait for next 5-hour boundary (00:00, 05:00, 10:00, 15:00, 20:00) | Conservative approach |
 
 The daemon classifies failures as either **rate limits** (detected by keyword matching in output) or **task failures** (non-zero exit without rate limit keywords) and adjusts retry behavior accordingly.
+
+### Execution Modes
+
+Control when task execution begins with `--mode=MODE`:
+
+| Mode | Behavior | Best For |
+|------|----------|----------|
+| `on-demand` (default) | Waits in MONITORING state until approaching 5-hour reset (2 minutes remaining), then executes tasks | Maximizing capacity usage before expiration |
+| `continuous` | Executes task immediately on daemon startup, exits when task completes successfully | Long-running tasks with high remaining capacity (e.g., 98% at 4 hours until reset), autonomous one-shot execution |
+
+**Examples:**
+```bash
+# Default: wait until approaching reset
+/nights-watch start
+
+# Execute immediately and exit when done
+/nights-watch start --mode=continuous
+
+# Execute immediately at 9 AM, exit when done
+/nights-watch start --mode=continuous --at "09:00"
+```
 
 ### Timing Logic
 
