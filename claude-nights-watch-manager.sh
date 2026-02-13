@@ -165,6 +165,26 @@ start_daemon() {
                 return 0
             fi
         fi
+
+        # In continuous mode, daemon may have already completed
+        # Check logs for successful completion
+        if [ "$mode" = "continuous" ] && [ -f "$LOG_FILE" ]; then
+            if grep -q "Exiting (continuous mode)" "$LOG_FILE" 2>/dev/null; then
+                print_status "Daemon completed successfully (continuous mode)"
+                print_status "Logs: $LOG_FILE"
+
+                # Show task preview
+                if [ -f "$TASK_DIR/$TASK_FILE" ]; then
+                    echo ""
+                    print_task "Task completed:"
+                    head -5 "$TASK_DIR/$TASK_FILE" | sed 's/^/  /'
+                    echo "  ..."
+                fi
+
+                return 0
+            fi
+        fi
+
         if [ $i -eq 5 ]; then
             print_error "Failed to start daemon"
             return 1
