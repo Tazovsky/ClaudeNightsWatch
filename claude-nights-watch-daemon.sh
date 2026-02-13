@@ -328,7 +328,25 @@ get_backoff_delay() {
 # Returns epoch of the next clock-aligned 5h boundary (00:00, 05:00, 10:00, 15:00, 20:00).
 # Uses date-string construction (NOT epoch arithmetic) to handle DST correctly.
 calculate_next_window() {
-    local now today boundary_hour boundary_epoch time_str
+    local now minutes_remaining end_epoch
+
+    # PRIORITY 1: Use actual reset time from ccusage API
+    # This respects the user's actual 5-hour window (e.g., 2:00 → 7:00)
+    # instead of using hardcoded clock boundaries
+    minutes_remaining=$(get_minutes_until_reset 2>/dev/null)
+    if [ -n "$minutes_remaining" ] && [ "$minutes_remaining" -gt 0 ]; then
+        now=$(date +%s)
+        end_epoch=$((now + minutes_remaining * 60))
+        echo "$end_epoch"
+        return
+    fi
+
+    # FALLBACK: Use hardcoded clock boundaries if ccusage unavailable
+    # This happens when:
+    # - ccusage is not installed
+    # - No active Claude session
+    # - API query fails
+    local today boundary_hour boundary_epoch time_str
 
     # Single epoch capture, then derive date string from it (eliminates midnight race)
     now=$(date +%s)

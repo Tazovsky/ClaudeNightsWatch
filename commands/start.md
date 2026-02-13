@@ -32,7 +32,7 @@ Starts the Claude Nights Watch daemon to monitor your Claude usage windows and e
 - `--recovery=STRATEGY` - Set recovery strategy for missed windows or failures
   - `smart-retry` (default) - Exponential backoff, max 5 retries for rate limits, 1 for task failures
   - `immediate` - Retry immediately on failure, no backoff
-  - `next-window` - Wait for next 5-hour boundary (00:00, 05:00, 10:00, 15:00, 20:00)
+  - `next-window` - Wait for your actual 5-hour capacity reset (queries `ccusage` for exact reset time)
 
 ## What It Does
 
@@ -91,7 +91,7 @@ Daemon executes task immediately on startup and exits when task completes succes
 ```bash
 /nights-watch start --recovery=smart-retry
 ```
-On failure, retries with exponential backoff (60s → 120s → 240s → 480s). Rate limit failures get up to 5 retries; task failures get 1 retry. After exhausting retries, waits for the next 5-hour boundary.
+On failure, retries with exponential backoff (60s → 120s → 240s → 480s). Rate limit failures get up to 5 retries; task failures get 1 retry. After exhausting retries, waits for your actual capacity reset time.
 
 **Immediate retry — for time-sensitive tasks:**
 ```bash
@@ -103,7 +103,7 @@ Retries immediately on failure with no backoff delay. Use when your task must co
 ```bash
 /nights-watch start --recovery=next-window
 ```
-On any failure, waits for the next clock-aligned 5-hour boundary (00:00, 05:00, 10:00, 15:00, 20:00). Use when the task is not urgent and you prefer to avoid retries entirely (e.g., nightly code quality scans).
+On any failure, waits for your actual capacity reset time (queries `ccusage` for exact timing). Use when the task is not urgent and you prefer to avoid retries entirely (e.g., nightly code quality scans).
 
 ### Combined Examples
 
@@ -111,7 +111,7 @@ On any failure, waits for the next clock-aligned 5-hour boundary (00:00, 05:00, 
 ```bash
 /nights-watch start --at "22:00" --recovery=next-window
 ```
-Starts monitoring at 10 PM. If the task fails, it waits until the next 5-hour boundary (00:00) instead of retrying.
+Starts monitoring at 10 PM. If the task fails, it waits until your actual capacity reset instead of retrying.
 
 **Run a time-sensitive CI task with aggressive retry:**
 ```bash
