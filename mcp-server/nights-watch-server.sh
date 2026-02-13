@@ -54,19 +54,30 @@ handle_list_tools() {
       },
       {
         "name": "start_daemon",
-        "description": "Start the Nights Watch daemon with optional scheduled start time",
+        "description": "Start the Nights Watch daemon with optional execution mode",
         "inputSchema": {
           "type": "object",
           "properties": {
             "start_time": {
               "type": "string",
-              "description": "Optional start time in format HH:MM or YYYY-MM-DD HH:MM"
+              "description": "Optional. Start time in format HH:MM or YYYY-MM-DD HH:MM",
+              "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2} )?[0-9]{2}:[0-9]{2}$"
             },
             "recovery_strategy": {
               "type": "string",
-              "description": "Recovery strategy for missed windows: immediate, next-window, or smart-retry (default)"
+              "enum": ["smart-retry", "immediate", "next-window"],
+              "default": "smart-retry",
+              "description": "Optional. Recovery strategy (default: smart-retry)"
+            },
+            "execution_mode": {
+              "type": "string",
+              "enum": ["continuous", "on-demand"],
+              "default": "on-demand",
+              "description": "Optional. Execution mode: continuous (execute immediately, exit on completion) or on-demand (wait for reset, default)"
             }
-          }
+          },
+          "required": [],
+          "additionalProperties": false
         }
       },
       {
@@ -229,7 +240,7 @@ get_daemon_status() {
     fi
 
     # Read state file for state machine info
-    local daemon_state="" recovery_strategy="" retry_count="" last_failure_type="" last_state_change=""
+    local daemon_state="" recovery_strategy="" retry_count="" last_failure_type="" last_state_change="" execution_mode=""
     if [ -f "$STATE_FILE" ]; then
         while IFS='=' read -r key value; do
             case "$key" in
@@ -238,6 +249,7 @@ get_daemon_status() {
                 retry_count)        retry_count="$value" ;;
                 last_failure_type)  last_failure_type="$value" ;;
                 last_state_change)  last_state_change="$value" ;;
+                execution_mode)     execution_mode="$value" ;;
             esac
         done < "$STATE_FILE"
     fi
@@ -265,7 +277,8 @@ get_daemon_status() {
             --arg rc "$retry_count" \
             --arg lft "$last_failure_type" \
             --arg lsc "$formatted_change" \
-            '({status: $s, pid: $p, details: $d, state: $state, recovery_strategy: $rs, retry_count: ($rc | tonumber? // 0), last_failure_type: $lft, last_state_change: $lsc} | tojson)')
+            --arg em "$execution_mode" \
+            '({status: $s, pid: $p, details: $d, state: $state, recovery_strategy: $rs, retry_count: ($rc | tonumber? // 0), last_failure_type: $lft, last_state_change: $lsc, execution_mode: ($em // "on-demand")} | tojson)')
       }
     ]
   }
@@ -276,6 +289,7 @@ EOF
 start_daemon() {
     local start_time="$1"
     local recovery_strategy="$2"
+    local execution_mode="$3"
 
     # Validate recovery strategy if provided
     if [ -n "$recovery_strategy" ]; then
@@ -302,10 +316,56 @@ EOF
         esac
     fi
 
+    # Validate execution_mode with character allowlist (CRITICAL - prevents command injection)
+    if [ -n "$execution_mode" ]; then
+        # Character allowlist validation FIRST
+        if [[ ! "$execution_mode" =~ ^[a-z-]+$ ]]; then
+            cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Invalid execution_mode: contains illegal characters"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+            return
+        fi
+        # Then validate against allowed values
+        case "$execution_mode" in
+            continuous|on-demand) ;;
+            *)
+                cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Invalid execution_mode: must be continuous or on-demand"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+                return
+                ;;
+        esac
+    fi
+
     # Build args array (no eval)
     local args=("start")
     [ -n "$start_time" ] && args+=(--at "$start_time")
     [ -n "$recovery_strategy" ] && args+=(--recovery="$recovery_strategy")
+    [ -n "$execution_mode" ] && args+=(--mode="$execution_mode")
 
     local output
     output=$("$MANAGER_SCRIPT" "${args[@]}" 2>&1)
@@ -639,7 +699,8 @@ while IFS= read -r line; do
                 "start_daemon")
                     start_time=$(printf '%s' "$line" | jq -r '.params.arguments.start_time // empty')
                     recovery_strategy=$(printf '%s' "$line" | jq -r '.params.arguments.recovery_strategy // empty')
-                    start_daemon "$start_time" "$recovery_strategy" | send_response "$id"
+                    execution_mode=$(printf '%s' "$line" | jq -r '.params.arguments.execution_mode // empty')
+                    start_daemon "$start_time" "$recovery_strategy" "$execution_mode" | send_response "$id"
                     ;;
                 "stop_daemon")
                     stop_daemon | send_response "$id"

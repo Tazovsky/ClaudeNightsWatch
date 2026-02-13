@@ -1,11 +1,13 @@
 ---
 description: Start the Claude Nights Watch daemon to begin autonomous task execution monitoring
-usage: /nights-watch start [--at TIME] [--recovery=STRATEGY]
+usage: /nights-watch start [--mode=MODE] [--at TIME] [--recovery=STRATEGY]
 examples:
   - /nights-watch start
+  - /nights-watch start --mode=continuous
   - /nights-watch start --at "09:00"
   - /nights-watch start --at "2025-10-12 14:30"
   - /nights-watch start --recovery=immediate
+  - /nights-watch start --mode=continuous --at "09:00"
   - /nights-watch start --at "09:00" --recovery=next-window
 ---
 
@@ -21,6 +23,9 @@ Starts the Claude Nights Watch daemon to monitor your Claude usage windows and e
 
 ## Options
 
+- `--mode=MODE` - Set execution mode (determines when task execution begins)
+  - `on-demand` (default) - Wait until approaching 5-hour reset before executing
+  - `continuous` - Execute task immediately on startup, exit when task completes
 - `--at TIME` - Schedule daemon to start monitoring at a specific time
   - Format: `HH:MM` (today) or `YYYY-MM-DD HH:MM` (specific date/time)
   - Daemon will wait until scheduled time before beginning task execution
@@ -32,12 +37,13 @@ Starts the Claude Nights Watch daemon to monitor your Claude usage windows and e
 ## What It Does
 
 1. Checks for required files (`task.md` in current directory)
-2. Validates recovery strategy if provided
+2. Validates execution mode and recovery strategy if provided
 3. Starts background daemon process in MONITORING state
 4. Begins monitoring Claude usage windows
-5. Executes tasks when approaching the 5-hour limit
-6. On failure, applies configured recovery strategy
-7. Logs all activity to `logs/claude-nights-watch-daemon.log`
+5. In `on-demand` mode (default): Executes tasks when approaching the 5-hour limit
+6. In `continuous` mode: Executes task immediately, exits when task completes
+7. On failure, applies configured recovery strategy
+8. Logs all activity to `logs/claude-nights-watch-daemon.log`
 
 ## Prerequisites
 
@@ -62,6 +68,22 @@ Uses `smart-retry` recovery by default. Good for most workflows.
 ```bash
 /nights-watch start --at "2025-10-12 14:30"
 ```
+
+### Execution Mode Examples
+
+**On-demand mode (default) — maximize capacity before expiration:**
+```bash
+/nights-watch start --mode=on-demand
+# or just:
+/nights-watch start
+```
+Daemon waits in MONITORING state until approaching the 5-hour reset (2 minutes remaining), then executes tasks to use capacity before it expires. Best for: maximizing usage of capacity that's about to expire.
+
+**Continuous mode — immediate execution and exit:**
+```bash
+/nights-watch start --mode=continuous
+```
+Daemon executes task immediately on startup and exits when task completes successfully. Use when you have high remaining capacity (e.g., 98% at 4 hours until reset) and want the task to start right away rather than waiting. Best for: long-running tasks that should start now, autonomous one-shot execution.
 
 ### Recovery Strategy Examples
 
@@ -96,6 +118,18 @@ Starts monitoring at 10 PM. If the task fails, it waits until the next 5-hour bo
 /nights-watch start --at "09:00" --recovery=immediate
 ```
 Starts at 9 AM and retries immediately on failure to maximize the chance of completing before the window closes.
+
+**Execute immediately at scheduled time, exit when done:**
+```bash
+/nights-watch start --mode=continuous --at "09:00"
+```
+Waits until 9 AM, then immediately begins task execution. When task completes successfully, daemon exits cleanly.
+
+**Continuous execution with smart retry recovery:**
+```bash
+/nights-watch start --mode=continuous --recovery=smart-retry
+```
+Executes task immediately. If task fails, applies smart-retry recovery strategy. After successful retry, daemon exits.
 
 ## Implementation
 

@@ -21,6 +21,7 @@ Displays comprehensive status information about the Claude Nights Watch daemon, 
 - **Running/Stopped**: Current daemon status
 - **PID**: Process ID if running
 - **State Machine**: Current state (MONITORING, EXECUTING, or WAITING)
+- **Execution Mode**: Mode (`on-demand` or `continuous`)
 - **Recovery Strategy**: Active strategy (`smart-retry`, `immediate`, or `next-window`)
 - **Retry Count**: Number of recovery attempts since last success
 - **Last Failure**: Type of last failure (`rate_limit`, `task_failure`, or `none`)
@@ -55,6 +56,7 @@ Displays comprehensive status information about the Claude Nights Watch daemon, 
 ```
 [INFO] Daemon is running with PID 12345
 [INFO] State:             MONITORING
+[INFO] Execution Mode:    on-demand
 [INFO] Recovery Strategy: smart-retry
 [INFO] Retry Count:       0
 [INFO] Last Failure:      none

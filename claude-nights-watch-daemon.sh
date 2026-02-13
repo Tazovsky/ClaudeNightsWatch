@@ -19,6 +19,17 @@ DAEMON_STATE="MONITORING"
 RETRY_COUNT=0
 LAST_FAILURE_TYPE=""
 RECOVERY_STRATEGY="${RECOVERY_STRATEGY:-smart-retry}"
+EXECUTION_MODE="${EXECUTION_MODE:-on-demand}"
+
+# RE-VALIDATE EXECUTION_MODE (defense in depth - don't trust environment)
+case "$EXECUTION_MODE" in
+    continuous|on-demand) ;;
+    *)
+        log_message "ERROR: Invalid EXECUTION_MODE from environment: $EXECUTION_MODE"
+        log_message "Defaulting to on-demand mode"
+        EXECUTION_MODE="on-demand"
+        ;;
+esac
 
 # Ensure logs directory exists
 mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
@@ -358,6 +369,11 @@ calculate_next_window() {
     fi
 }
 
+# Sanitize values before writing to state file (prevent newline injection)
+sanitize_for_state() {
+    printf '%s' "$1" | tr -d '\n\r'
+}
+
 # Atomic state file write (temp + mv)
 write_state() {
     local tmp_file="${STATE_FILE}.tmp.$$"
@@ -367,6 +383,7 @@ recovery_strategy=$RECOVERY_STRATEGY
 retry_count=$RETRY_COUNT
 last_failure_type=$LAST_FAILURE_TYPE
 last_state_change=$(date +%s)
+execution_mode=$(sanitize_for_state "$EXECUTION_MODE")
 EOF
     mv -f "$tmp_file" "$STATE_FILE"
 }
@@ -416,6 +433,14 @@ handle_monitoring() {
     if [ -f "$START_TIME_FILE" ] && [ ! -f "${START_TIME_FILE}.activated" ]; then
         log_message "Start time reached! Beginning task execution monitoring..."
         touch "${START_TIME_FILE}.activated"
+    fi
+
+    # --- Continuous mode: transition immediately to EXECUTING ---
+    if [ "$EXECUTION_MODE" = "continuous" ]; then
+        log_message "Continuous mode: transitioning immediately to EXECUTING"
+        DAEMON_STATE="EXECUTING"
+        write_state
+        return
     fi
 
     # --- Check if execution is needed ---
@@ -478,6 +503,15 @@ handle_executing() {
         log_message "Task execution completed!"
         RETRY_COUNT=0
         LAST_FAILURE_TYPE=""
+
+        # Handle continuous mode: exit after successful completion
+        if [ "$EXECUTION_MODE" = "continuous" ]; then
+            log_message "Task completed successfully. Exiting (continuous mode)"
+            cleanup  # CRITICAL: Call cleanup before exit to remove PID file
+            exit 0
+        fi
+
+        # Default on-demand behavior
         DAEMON_STATE="MONITORING"
         write_state
         monitored_sleep 300
@@ -635,6 +669,8 @@ main() {
         log_message "WARNING: ccusage not found. Using time-based checking."
         log_message "Install ccusage for more accurate timing: npm install -g ccusage"
     fi
+
+    log_message "Configuration: mode=$EXECUTION_MODE, recovery=$RECOVERY_STRATEGY"
 
     write_state
 

@@ -38,6 +38,7 @@ start_daemon() {
 
     local start_time=""
     local recovery_strategy="smart-retry"
+    local mode=""
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -45,9 +46,11 @@ start_daemon() {
             --at)         start_time="$2";                     shift 2 ;;
             --recovery=*) recovery_strategy="${1#--recovery=}"; shift ;;
             --recovery)   recovery_strategy="$2";              shift 2 ;;
+            --mode=*)     mode="${1#--mode=}";                 shift ;;
+            --mode)       mode="$2";                           shift 2 ;;
             *)
                 print_error "Unknown flag: $1"
-                echo "Usage: $0 start [--at TIME] [--recovery=STRATEGY]"
+                echo "Usage: $0 start [--mode=MODE] [--at TIME] [--recovery=STRATEGY]"
                 return 1
                 ;;
         esac
@@ -62,6 +65,24 @@ start_daemon() {
             return 1
             ;;
     esac
+
+    # Validate execution mode (CRITICAL: character allowlist BEFORE case statement)
+    if [ -n "$mode" ]; then
+        # Character allowlist validation FIRST (prevents command injection)
+        if [[ ! "$mode" =~ ^[a-z-]+$ ]]; then
+            print_error "Invalid mode: contains illegal characters"
+            return 1
+        fi
+        # Then validate against allowed values
+        case "$mode" in
+            continuous|on-demand) ;;
+            *)
+                print_error "Invalid mode: $mode"
+                print_error "Valid options: continuous, on-demand"
+                return 1
+                ;;
+        esac
+    fi
 
     # Parse --at parameter if provided
     if [ -n "$start_time" ]; then
@@ -106,10 +127,16 @@ start_daemon() {
     print_status "Starting Claude Nights Watch daemon..."
     print_status "Task directory: $TASK_DIR"
     print_status "Recovery strategy: $recovery_strategy"
+    if [ -n "$mode" ]; then
+        print_status "Execution mode: $mode"
+    else
+        print_status "Execution mode: on-demand (default)"
+    fi
 
-    # Export task directory and recovery strategy for daemon
+    # Export task directory, recovery strategy, and execution mode for daemon
     export CLAUDE_NIGHTS_WATCH_DIR="$TASK_DIR"
     export RECOVERY_STRATEGY="$recovery_strategy"
+    export EXECUTION_MODE="$mode"
     nohup "$DAEMON_SCRIPT" > /dev/null 2>&1 &
 
     # Wait for daemon to start with retry logic
@@ -348,6 +375,8 @@ case "$1" in
         echo ""
         echo "Commands:"
         echo "  start                      - Start the daemon"
+        echo "  start --mode=MODE          - Set execution mode (continuous or on-demand)"
+        echo "                               Options: continuous, on-demand (default)"
         echo "  start --at TIME            - Start daemon at specified time"
         echo "                               Examples: --at '09:00' or --at '2025-01-28 14:30'"
         echo "  start --recovery=STRATEGY  - Set recovery strategy for missed windows"
@@ -357,6 +386,10 @@ case "$1" in
         echo "  status                     - Show daemon status and state machine info"
         echo "  logs                       - Show recent logs (use 'logs -f' to follow)"
         echo "  task                       - Display current task and rules"
+        echo ""
+        echo "Execution Modes:"
+        echo "  on-demand   - Wait until approaching 5-hour reset before executing (default)"
+        echo "  continuous  - Execute task immediately on startup, exit when done"
         echo ""
         echo "Recovery Strategies:"
         echo "  smart-retry  - Exponential backoff, max 5 retries for rate limits (default)"
