@@ -20,7 +20,6 @@
     "workflow",
     "ci-cd"
   ],
-  "hooks": "./hooks/hooks.json",
   "mcpServers": "./.mcp.json"
 }
 
