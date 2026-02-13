@@ -11,9 +11,11 @@ DAEMON_SCRIPT="$PLUGIN_ROOT/claude-nights-watch-daemon.sh"
 TASK_DIR="${CLAUDE_NIGHTS_WATCH_DIR:-$(pwd)}"
 PID_FILE="$TASK_DIR/logs/claude-nights-watch-daemon.pid"
 LOG_FILE="$TASK_DIR/logs/claude-nights-watch-daemon.log"
+STATE_FILE="$TASK_DIR/logs/claude-nights-watch-state"
 
+# ============================================================
 # MCP Protocol Implementation
-# This is a simplified MCP server that responds to tool calls
+# ============================================================
 
 handle_initialize() {
     cat << 'EOF'
@@ -59,6 +61,10 @@ handle_list_tools() {
             "start_time": {
               "type": "string",
               "description": "Optional start time in format HH:MM or YYYY-MM-DD HH:MM"
+            },
+            "recovery_strategy": {
+              "type": "string",
+              "description": "Recovery strategy for missed windows: immediate, next-window, or smart-retry (default)"
             }
           }
         }
@@ -153,6 +159,58 @@ handle_list_tools() {
 EOF
 }
 
+# ============================================================
+# Helper functions
+# ============================================================
+
+# Portable path canonicalization
+canonicalize_path() {
+    local path="$1"
+    realpath -m -- "$path" 2>/dev/null && return 0
+    readlink -f -- "$path" 2>/dev/null && return 0
+    python3 -c "import os,sys; print(os.path.realpath(sys.argv[1]))" "$path" 2>/dev/null && return 0
+    # Pure bash fallback (handles .. and . but not symlinks)
+    local result="" IFS=/
+    [[ "$path" != /* ]] && path="$(pwd)/$path"
+    for c in $path; do
+        case "$c" in ""|".") continue ;; "..") result="${result%/*}" ;; *) result="$result/$c" ;; esac
+    done
+    printf '%s' "${result:-/}"
+}
+
+# Validate path stays within project directory
+validate_path() {
+    local path="$1"
+    local resolved
+    resolved=$(canonicalize_path "$path")
+    case "$resolved" in
+        "$TASK_DIR"|"$TASK_DIR"/*) printf '%s' "$resolved"; return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Send response as compact single-line JSON with correct request ID
+# MCP stdio transport requires NDJSON (one JSON object per line).
+send_response() {
+    local id="$1"
+    if [ "$id" != "null" ] && [ -n "$id" ]; then
+        jq -c --argjson id "$id" '.id = $id'
+    else
+        jq -c .
+    fi
+}
+
+# Send JSON-RPC error response
+send_error() {
+    local id="$1" code="$2" message="$3"
+    jq -nc --argjson id "${id:-null}" --argjson code "$code" --arg message "$message" \
+        '{jsonrpc:"2.0",id:$id,error:{code:$code,message:$message}}'
+}
+
+# ============================================================
+# Tool implementations
+# ============================================================
+
 get_daemon_status() {
     local status="stopped"
     local pid=""
@@ -170,6 +228,26 @@ get_daemon_status() {
         details="Daemon is not running (no PID file)"
     fi
 
+    # Read state file for state machine info
+    local daemon_state="" recovery_strategy="" retry_count="" last_failure_type="" last_state_change=""
+    if [ -f "$STATE_FILE" ]; then
+        while IFS='=' read -r key value; do
+            case "$key" in
+                state)              daemon_state="$value" ;;
+                recovery_strategy)  recovery_strategy="$value" ;;
+                retry_count)        retry_count="$value" ;;
+                last_failure_type)  last_failure_type="$value" ;;
+                last_state_change)  last_state_change="$value" ;;
+            esac
+        done < "$STATE_FILE"
+    fi
+
+    # Format last_state_change as ISO if available
+    local formatted_change=""
+    if [ -n "$last_state_change" ]; then
+        formatted_change=$(date -d "@$last_state_change" '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || date -r "$last_state_change" '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || printf '%s' "$last_state_change")
+    fi
+
     cat << EOF
 {
   "jsonrpc": "2.0",
@@ -178,7 +256,16 @@ get_daemon_status() {
     "content": [
       {
         "type": "text",
-        "text": $(jq -n --arg s "$status" --arg p "$pid" --arg d "$details" '({status: $s, pid: $p, details: $d} | tojson)')
+        "text": $(jq -n \
+            --arg s "$status" \
+            --arg p "$pid" \
+            --arg d "$details" \
+            --arg state "$daemon_state" \
+            --arg rs "$recovery_strategy" \
+            --arg rc "$retry_count" \
+            --arg lft "$last_failure_type" \
+            --arg lsc "$formatted_change" \
+            '({status: $s, pid: $p, details: $d, state: $state, recovery_strategy: $rs, retry_count: ($rc | tonumber? // 0), last_failure_type: $lft, last_state_change: $lsc} | tojson)')
       }
     ]
   }
@@ -188,13 +275,40 @@ EOF
 
 start_daemon() {
     local start_time="$1"
-    local args=""
+    local recovery_strategy="$2"
 
-    if [ -n "$start_time" ]; then
-        args="--at \"$start_time\""
+    # Validate recovery strategy if provided
+    if [ -n "$recovery_strategy" ]; then
+        case "$recovery_strategy" in
+            immediate|next-window|smart-retry) ;;
+            *)
+                cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Invalid recovery strategy: $recovery_strategy. Valid options: immediate, next-window, smart-retry"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+                return
+                ;;
+        esac
     fi
 
-    local output=$(eval "$MANAGER_SCRIPT start $args" 2>&1)
+    # Build args array (no eval)
+    local args=("start")
+    [ -n "$start_time" ] && args+=(--at "$start_time")
+    [ -n "$recovery_strategy" ] && args+=(--recovery="$recovery_strategy")
+
+    local output
+    output=$("$MANAGER_SCRIPT" "${args[@]}" 2>&1)
     local exit_code=$?
 
     cat << EOF
@@ -205,7 +319,7 @@ start_daemon() {
     "content": [
       {
         "type": "text",
-        "text": $(echo "$output" | jq -Rs .)
+        "text": $(printf '%s' "$output" | jq -Rs .)
       }
     ],
     "isError": $([ $exit_code -ne 0 ] && echo "true" || echo "false")
@@ -215,7 +329,8 @@ EOF
 }
 
 stop_daemon() {
-    local output=$("$MANAGER_SCRIPT" stop 2>&1)
+    local output
+    output=$("$MANAGER_SCRIPT" stop 2>&1)
     local exit_code=$?
 
     cat << EOF
@@ -226,7 +341,7 @@ stop_daemon() {
     "content": [
       {
         "type": "text",
-        "text": $(echo "$output" | jq -Rs .)
+        "text": $(printf '%s' "$output" | jq -Rs .)
       }
     ],
     "isError": $([ $exit_code -ne 0 ] && echo "true" || echo "false")
@@ -238,8 +353,16 @@ EOF
 get_logs() {
     local lines="${1:-50}"
 
+    # Validate lines is a positive integer, cap at 10000
+    if ! [[ "$lines" =~ ^[0-9]+$ ]] || [ "$lines" -le 0 ]; then
+        lines=50
+    elif [ "$lines" -gt 10000 ]; then
+        lines=10000
+    fi
+
     if [ -f "$LOG_FILE" ]; then
-        local logs=$(tail -n "$lines" "$LOG_FILE")
+        local logs
+        logs=$(tail -n "$lines" "$LOG_FILE")
         cat << EOF
 {
   "jsonrpc": "2.0",
@@ -248,7 +371,7 @@ get_logs() {
     "content": [
       {
         "type": "text",
-        "text": $(echo "$logs" | jq -Rs .)
+        "text": $(printf '%s' "$logs" | jq -Rs .)
       }
     ]
   }
@@ -275,8 +398,10 @@ EOF
 read_task() {
     local path="${1:-./task.md}"
 
-    if [ -f "$path" ]; then
-        local content=$(cat "$path")
+    # Path traversal protection
+    local resolved
+    resolved=$(validate_path "$path")
+    if [ $? -ne 0 ]; then
         cat << EOF
 {
   "jsonrpc": "2.0",
@@ -285,7 +410,28 @@ read_task() {
     "content": [
       {
         "type": "text",
-        "text": $(echo "$content" | jq -Rs .)
+        "text": "Error: path outside project directory"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+        return
+    fi
+
+    if [ -f "$resolved" ]; then
+        local content
+        content=$(cat "$resolved")
+        cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": $(printf '%s' "$content" | jq -Rs .)
       }
     ]
   }
@@ -313,8 +459,9 @@ EOF
 read_rules() {
     local path="${1:-./rules.md}"
 
-    if [ -f "$path" ]; then
-        local content=$(cat "$path")
+    local resolved
+    resolved=$(validate_path "$path")
+    if [ $? -ne 0 ]; then
         cat << EOF
 {
   "jsonrpc": "2.0",
@@ -323,7 +470,28 @@ read_rules() {
     "content": [
       {
         "type": "text",
-        "text": $(echo "$content" | jq -Rs .)
+        "text": "Error: path outside project directory"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+        return
+    fi
+
+    if [ -f "$resolved" ]; then
+        local content
+        content=$(cat "$resolved")
+        cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 8,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": $(printf '%s' "$content" | jq -Rs .)
       }
     ]
   }
@@ -352,7 +520,28 @@ write_task() {
     local content="$1"
     local path="${2:-./task.md}"
 
-    echo "$content" > "$path"
+    local resolved
+    resolved=$(validate_path "$path")
+    if [ $? -ne 0 ]; then
+        cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Error: path outside project directory"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+        return
+    fi
+
+    printf '%s\n' "$content" > "$resolved"
 
     cat << EOF
 {
@@ -374,7 +563,28 @@ write_rules() {
     local content="$1"
     local path="${2:-./rules.md}"
 
-    echo "$content" > "$path"
+    local resolved
+    resolved=$(validate_path "$path")
+    if [ $? -ne 0 ]; then
+        cat << EOF
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Error: path outside project directory"
+      }
+    ],
+    "isError": true
+  }
+}
+EOF
+        return
+    fi
+
+    printf '%s\n' "$content" > "$resolved"
 
     cat << EOF
 {
@@ -392,26 +602,23 @@ write_rules() {
 EOF
 }
 
-# Helper: send response as compact single-line JSON with correct request ID
-# MCP stdio transport requires NDJSON (one JSON object per line).
-# JSON-RPC requires the response id to match the request id.
-send_response() {
-    local id="$1"
-    if [ "$id" != "null" ] && [ -n "$id" ]; then
-        jq -c --argjson id "$id" '.id = $id'
-    else
-        jq -c .
-    fi
-}
-
+# ============================================================
 # Main MCP server loop
+# ============================================================
+
 # Read JSON-RPC requests from stdin and respond on stdout
 while IFS= read -r line; do
     # Skip empty lines
     [ -z "$line" ] && continue
 
-    method=$(echo "$line" | jq -r '.method // empty')
-    id=$(echo "$line" | jq '.id // null')
+    # Request size limit (1MB)
+    if [ "${#line}" -gt 1048576 ]; then
+        send_error "null" -32600 "Request too large"
+        continue
+    fi
+
+    method=$(printf '%s' "$line" | jq -r '.method // empty')
+    id=$(printf '%s' "$line" | jq '.id // null')
 
     case "$method" in
         "initialize")
@@ -424,41 +631,54 @@ while IFS= read -r line; do
             handle_list_tools | send_response "$id"
             ;;
         "tools/call")
-            tool_name=$(echo "$line" | jq -r '.params.name')
+            tool_name=$(printf '%s' "$line" | jq -r '.params.name')
             case "$tool_name" in
                 "get_daemon_status")
                     get_daemon_status | send_response "$id"
                     ;;
                 "start_daemon")
-                    start_time=$(echo "$line" | jq -r '.params.arguments.start_time // empty')
-                    start_daemon "$start_time" | send_response "$id"
+                    start_time=$(printf '%s' "$line" | jq -r '.params.arguments.start_time // empty')
+                    recovery_strategy=$(printf '%s' "$line" | jq -r '.params.arguments.recovery_strategy // empty')
+                    start_daemon "$start_time" "$recovery_strategy" | send_response "$id"
                     ;;
                 "stop_daemon")
                     stop_daemon | send_response "$id"
                     ;;
                 "get_logs")
-                    lines=$(echo "$line" | jq -r '.params.arguments.lines // 50')
+                    lines=$(printf '%s' "$line" | jq -r '.params.arguments.lines // 50')
                     get_logs "$lines" | send_response "$id"
                     ;;
                 "read_task")
-                    path=$(echo "$line" | jq -r '.params.arguments.path // "./task.md"')
+                    path=$(printf '%s' "$line" | jq -r '.params.arguments.path // "./task.md"')
                     read_task "$path" | send_response "$id"
                     ;;
                 "read_rules")
-                    path=$(echo "$line" | jq -r '.params.arguments.path // "./rules.md"')
+                    path=$(printf '%s' "$line" | jq -r '.params.arguments.path // "./rules.md"')
                     read_rules "$path" | send_response "$id"
                     ;;
                 "write_task")
-                    content=$(echo "$line" | jq -r '.params.arguments.content')
-                    path=$(echo "$line" | jq -r '.params.arguments.path // "./task.md"')
+                    content=$(printf '%s' "$line" | jq -r '.params.arguments.content')
+                    path=$(printf '%s' "$line" | jq -r '.params.arguments.path // "./task.md"')
                     write_task "$content" "$path" | send_response "$id"
                     ;;
                 "write_rules")
-                    content=$(echo "$line" | jq -r '.params.arguments.content')
-                    path=$(echo "$line" | jq -r '.params.arguments.path // "./rules.md"')
+                    content=$(printf '%s' "$line" | jq -r '.params.arguments.content')
+                    path=$(printf '%s' "$line" | jq -r '.params.arguments.path // "./rules.md"')
                     write_rules "$content" "$path" | send_response "$id"
                     ;;
+                *)
+                    send_error "$id" -32601 "Unknown tool: $tool_name"
+                    ;;
             esac
+            ;;
+        "")
+            send_error "$id" -32600 "Missing method field"
+            ;;
+        *)
+            # Unknown method — only respond if it has an id (not a notification)
+            if [ "$id" != "null" ]; then
+                send_error "$id" -32601 "Unknown method: $method"
+            fi
             ;;
     esac
 done
