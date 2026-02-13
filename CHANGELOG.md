@@ -44,6 +44,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Recovery State Machine**: Daemon now operates as a 3-state machine (MONITORING, EXECUTING, WAITING) with configurable recovery strategies
+- **`--recovery=STRATEGY` flag**: Choose between `smart-retry` (default), `immediate`, or `next-window` recovery behavior
+- **Failure classification**: Automatically distinguishes rate limits from task failures and adjusts retry behavior
+- **Sleep detection**: Detects system suspend/resume via wall clock gap analysis
+- **Exponential backoff**: Smart-retry uses increasing delays (60s, 120s, 240s, 480s) with jitter
+- **Desktop notifications**: Sends `notify-send` (Linux) or `osascript` (macOS) alerts on recovery events
+- **State persistence**: Atomic state file writes (temp+mv) readable by status command and MCP server
+- **Log rotation**: Automatic rotation at 10MB to prevent unbounded disk growth
+- **MCP `recovery_strategy` parameter**: `start_daemon` tool now accepts recovery strategy
+- **MCP state machine status**: `get_daemon_status` returns state, strategy, retry count, and last failure type
+
+### Security
+- Replaced all `eval` usage in MCP server with bash array-based argument passing
+- Replaced `echo -e`/`echo "$var"` with `printf '%s'` throughout to prevent backslash injection
+- Added path traversal protection (`canonicalize_path` + prefix validation) on all MCP file operations
+- Added `osascript` argument sanitization to prevent AppleScript injection on macOS
+- Set `umask 077` in daemon for owner-only file permissions on logs and state files
+- Added 1MB request size limit in MCP server
+- Added JSON-RPC error responses for unknown methods/tools (no silent fallthrough)
+- DST-safe boundary calculation using date-string construction instead of epoch arithmetic
+
 ### Fixed
 - Fixed plugin manifest to comply with Claude Code plugin system requirements
   - Removed `commands` and `agents` fields from manifest (auto-discovered from root directories)
@@ -57,4 +79,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multiple task file support
 - Task scheduling and queuing
 - Integration with more timing tools
-- Enhanced error recovery mechanisms
