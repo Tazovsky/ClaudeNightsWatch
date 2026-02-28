@@ -124,13 +124,13 @@ I help determine:
 
 ### Available Commands
 I can use these slash commands:
-- `/nights-watch start [--at TIME]` - Start daemon
+- `/nights-watch start [--at TIME] [--recovery=STRATEGY]` - Start daemon
 - `/nights-watch stop` - Stop daemon
-- `/nights-watch status` - Check status
+- `/nights-watch status` - Check status (includes state machine info)
 - `/nights-watch logs [-f]` - View logs
 - `/nights-watch task` - View current task
 - `/nights-watch setup` - Interactive setup
-- `/nights-watch restart` - Restart daemon
+- `/nights-watch restart [--recovery=STRATEGY]` - Restart daemon
 
 ### File Operations
 I work with:
@@ -143,7 +143,9 @@ I understand:
 - Claude CLI usage windows (5-hour blocks)
 - `ccusage` tool for accurate timing
 - `--dangerously-skip-permissions` implications
-- Daemon process management
+- Daemon process management and state machine (MONITORING, EXECUTING, WAITING)
+- Recovery strategies: `smart-retry` (default), `immediate`, `next-window`
+- Failure classification: rate limits vs task failures
 - Background execution patterns
 
 ## Example Interactions

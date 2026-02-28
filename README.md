@@ -40,8 +40,10 @@ Claude Nights Watch extends the auto-renewal concept to create a fully autonomou
 - 🛡️ **Safety Rules**: Configure safety constraints in `rules.md`
 - ⏰ **Smart Timing**: Uses ccusage for accurate timing or falls back to time-based checking
 - 📅 **Scheduled Start**: Can be configured to start at a specific time
-- 📊 **Comprehensive Logging**: Track all activities and executions
-- 🔄 **Based on Proven Code**: Built on the reliable claude-auto-renew daemon
+- ⚡ **Execution Modes**: Choose immediate execution (`continuous`) or wait for capacity expiration (`on-demand`)
+- 🔄 **Recovery Strategies**: Configurable retry behavior on failure (`smart-retry`, `immediate`, `next-window`)
+- 📊 **Comprehensive Logging**: Track all activities and executions with automatic log rotation
+- 🔒 **Security Hardened**: No `eval`, path traversal protection, owner-only file permissions
 
 ## 🚀 Quick Start
 
@@ -155,9 +157,9 @@ This automatically adds the marketplace and installs the plugin in a single step
 
 **Legacy Commands:**
 ```bash
-./claude-nights-watch-manager.sh start [--at TIME]  # Start daemon
+./claude-nights-watch-manager.sh start [--mode=MODE] [--at TIME] [--recovery=STRATEGY]  # Start daemon
 ./claude-nights-watch-manager.sh stop              # Stop daemon
-./claude-nights-watch-manager.sh status            # Check status
+./claude-nights-watch-manager.sh status            # Check status (includes state machine info)
 ./claude-nights-watch-manager.sh logs [-f]         # View logs
 ./claude-nights-watch-manager.sh task              # View task/rules
 ./claude-nights-watch-manager.sh restart           # Restart daemon
@@ -184,12 +186,18 @@ The rules file defines safety constraints and best practices. It's prepended to 
 When using as a Claude Code plugin, use slash commands:
 
 ```bash
-# Start the daemon
+# Start the daemon (default: on-demand mode)
 /nights-watch start
+
+# Start with immediate execution (continuous mode)
+/nights-watch start --mode=continuous
 
 # Start with scheduled time
 /nights-watch start --at "09:00"
 /nights-watch start --at "2025-01-28 14:30"
+
+# Start in continuous mode at scheduled time
+/nights-watch start --mode=continuous --at "09:00"
 
 # Stop the daemon
 /nights-watch stop
@@ -265,14 +273,14 @@ Agent: Analyzes logs and suggests solutions
 
 ### MCP Server Integration
 Provides 8 programmatic tools for Claude:
-- `get_daemon_status` - Query daemon state
-- `start_daemon` - Start with optional schedule
+- `get_daemon_status` - Query daemon state (includes state machine info, recovery strategy, retry count)
+- `start_daemon` - Start with optional schedule and recovery strategy
 - `stop_daemon` - Stop the daemon
 - `get_logs` - Retrieve log entries
-- `read_task` - Read task.md content
-- `read_rules` - Read rules.md content
-- `write_task` - Update task.md
-- `write_rules` - Update rules.md
+- `read_task` - Read task.md content (path-validated)
+- `read_rules` - Read rules.md content (path-validated)
+- `write_task` - Update task.md (path-validated)
+- `write_rules` - Update rules.md (path-validated)
 
 ### Smart Hooks
 Automatic integration with Claude Code sessions:
@@ -284,11 +292,53 @@ These hooks run silently in the background, enhancing your workflow.
 
 ## 🔧 How It Works
 
+The daemon operates as a **state machine** with three states:
+
+1. **MONITORING**: Watches Claude usage windows and checks timing
+2. **EXECUTING**: Runs the task from `task.md` using `claude --dangerously-skip-permissions`
+3. **WAITING**: Sleeps until the next clock-aligned 5-hour boundary (after recovery exhaustion)
+
+### Execution Flow
+
 1. **Monitoring**: The daemon continuously monitors your Claude usage windows
 2. **Timing**: When approaching the 5-hour limit (within 2 minutes), it prepares for execution
 3. **Task Preparation**: Reads both `rules.md` and `task.md`, combining them into a single prompt
 4. **Autonomous Execution**: Executes the task using `claude --dangerously-skip-permissions`
-5. **Logging**: All activities are logged to `logs/claude-nights-watch-daemon.log`
+5. **Recovery**: On failure, applies the configured recovery strategy (see below)
+6. **Logging**: All activities are logged to `logs/claude-nights-watch-daemon.log` (auto-rotated at 10MB)
+
+### Recovery Strategies
+
+Configure how the daemon handles failures with `--recovery=STRATEGY`:
+
+| Strategy | Behavior | Best For |
+|----------|----------|----------|
+| `smart-retry` (default) | Exponential backoff (60s, 120s, 240s, 480s), max 5 retries for rate limits, 1 retry for task failures | Most users |
+| `immediate` | Retry immediately on failure, no backoff | Time-sensitive tasks |
+| `next-window` | Wait for next 5-hour boundary (00:00, 05:00, 10:00, 15:00, 20:00) | Conservative approach |
+
+The daemon classifies failures as either **rate limits** (detected by keyword matching in output) or **task failures** (non-zero exit without rate limit keywords) and adjusts retry behavior accordingly.
+
+### Execution Modes
+
+Control when task execution begins with `--mode=MODE`:
+
+| Mode | Behavior | Best For |
+|------|----------|----------|
+| `on-demand` (default) | Waits in MONITORING state until approaching 5-hour reset (2 minutes remaining), then executes tasks | Maximizing capacity usage before expiration |
+| `continuous` | Executes task immediately on daemon startup, exits when task completes successfully | Long-running tasks with high remaining capacity (e.g., 98% at 4 hours until reset), autonomous one-shot execution |
+
+**Examples:**
+```bash
+# Default: wait until approaching reset
+/nights-watch start
+
+# Execute immediately and exit when done
+/nights-watch start --mode=continuous
+
+# Execute immediately at 9 AM, exit when done
+/nights-watch start --mode=continuous --at "09:00"
+```
 
 ### Timing Logic
 
@@ -298,6 +348,7 @@ These hooks run silently in the background, enhancing your workflow.
   - \>30 minutes remaining: Check every 10 minutes
   - 5-30 minutes remaining: Check every 2 minutes
   - <5 minutes remaining: Check every 30 seconds
+- **Sleep detection**: Detects system suspend/resume by comparing wall clock time to expected sleep duration
 
 ## ⚠️ Safety Considerations
 

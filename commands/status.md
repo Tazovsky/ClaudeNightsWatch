@@ -20,9 +20,12 @@ Displays comprehensive status information about the Claude Nights Watch daemon, 
 ### Daemon State
 - **Running/Stopped**: Current daemon status
 - **PID**: Process ID if running
-- **Activity Status**: 
-  - ✅ ACTIVE - Currently monitoring and executing tasks
-  - ⏰ WAITING - Waiting for scheduled start time
+- **State Machine**: Current state (MONITORING, EXECUTING, or WAITING)
+- **Execution Mode**: Mode (`on-demand` or `continuous`)
+- **Recovery Strategy**: Active strategy (`smart-retry`, `immediate`, or `next-window`)
+- **Retry Count**: Number of recovery attempts since last success
+- **Last Failure**: Type of last failure (`rate_limit`, `task_failure`, or `none`)
+- **Last State Change**: Timestamp of most recent state transition
 
 ### Configuration
 - **Task File**: Location and line count of `task.md`
@@ -37,8 +40,9 @@ Displays comprehensive status information about the Claude Nights Watch daemon, 
 
 ## Status Indicators
 
-- `✅ ACTIVE` - Daemon is running and monitoring
-- `⏰ WAITING` - Daemon is running but waiting for start time
+- `MONITORING` - Daemon is actively watching usage windows
+- `EXECUTING` - Daemon is currently running a task
+- `WAITING` - Daemon is waiting for next 5-hour boundary (after recovery exhaustion)
 - `❌ STOPPED` - Daemon is not running
 
 ## Examples
@@ -51,17 +55,21 @@ Displays comprehensive status information about the Claude Nights Watch daemon, 
 **Sample Output:**
 ```
 [INFO] Daemon is running with PID 12345
-[INFO] Status: ✅ ACTIVE - Task execution monitoring enabled
+[INFO] State:             MONITORING
+[INFO] Execution Mode:    on-demand
+[INFO] Recovery Strategy: smart-retry
+[INFO] Retry Count:       0
+[INFO] Last Failure:      none
 
 [TASK] Task file: /path/to/task.md (42 lines)
 [TASK] Rules file: /path/to/rules.md (106 lines)
 
 [INFO] Recent activity:
-  [2025-10-11 14:30:00] Daemon started
-  [2025-10-11 14:30:05] Task file loaded
-  [2025-10-11 14:30:10] Monitoring began
-  [2025-10-11 14:35:00] Next check in 10 minutes
-  [2025-10-11 14:45:00] Time remaining: 234 minutes
+  [2026-02-13 14:30:00] Daemon started (state=MONITORING, strategy=smart-retry)
+  [2026-02-13 14:30:05] Task file loaded
+  [2026-02-13 14:30:10] Monitoring began
+  [2026-02-13 14:35:00] Next check in 10 minutes
+  [2026-02-13 14:45:00] Time remaining: 234 minutes
 
 [INFO] Estimated time until next task execution: 3h 54m
 ```

@@ -1,9 +1,10 @@
 ---
 description: Restart the Claude Nights Watch daemon to apply configuration changes
-usage: /nights-watch restart [--at TIME]
+usage: /nights-watch restart [--at TIME] [--recovery=STRATEGY]
 examples:
   - /nights-watch restart
   - /nights-watch restart --at "09:00"
+  - /nights-watch restart --recovery=immediate
 ---
 
 # Restart Nights Watch Daemon
@@ -20,6 +21,8 @@ Restart the Claude Nights Watch daemon by stopping the current instance and star
 
 - `--at TIME` - Schedule daemon to start monitoring at a specific time after restart
   - Format: `HH:MM` (today) or `YYYY-MM-DD HH:MM` (specific date/time)
+- `--recovery=STRATEGY` - Set recovery strategy for the restarted daemon
+  - `smart-retry` (default), `immediate`, or `next-window`
 
 ## What It Does
 
@@ -37,6 +40,8 @@ Restart the daemon when you:
 - Changed environment variables
 - Troubleshooting daemon issues
 - Want to reschedule start time
+- Want to change recovery strategy
+- Want to reset retry count (restarting clears all recovery state)
 
 ## Examples
 
